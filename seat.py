@@ -34,7 +34,6 @@ import sys
 import time
 import traceback
 
-import push
 import wires
 from jobfiles import append_json, file_size, open_regular, read_json, read_lines, read_tail, write_atomic
 from wires import (DEADLINE_RC, NO_LIMIT, classify, clip, closed_turn, event, exit_code,
@@ -46,14 +45,16 @@ STATE_HOME = os.environ.get('XDG_STATE_HOME', '')
 if not os.path.isabs(STATE_HOME):   # the XDG spec ignores a relative value
     STATE_HOME = os.path.join(os.path.expanduser('~'), '.local', 'state')
 JOBS = os.path.join(STATE_HOME, 'hands')
+# Provider processes must not inherit the parent chat's session or messaging credentials.
+DRIVER_NAMES = ('CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
+                'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'OPENCODE_SESSION_ID')
 JOB_ARG = '--hands-job='
 WRAPPER_COMMAND = re.compile(r'(?:^|[ /])seat\.py spawn ')
 
 NOTE = ('turn-N/result.txt + envelope.json land at each turn_end (absent = not finished, never '
         'finished-empty); liveness = the age of the last events.jsonl line, or an open '
-        'tool_call; the seat ends when its last turn ends, and send resumes it; next: hands.sh '
-        'wait|send|mail|events <dir> -- hands.sh stop <dir> ends a turn in flight, never kill '
-        'the wrapper')
+        'tool_call; check completion with hands.sh wait <dir> --status-only; send resumes a '
+        'finished seat; hands.sh stop <dir> ends a turn in flight, never kill the wrapper')
 
 PRINTED_USAGE = ('in', 'cache_read', 'cache_write', 'out', 'cost_usd')   # the file keeps all
 STOP_RC = 143             # the rc of a CLI a stop ended: 128 + TERM, as a TERM's reads
@@ -87,7 +88,6 @@ def spawn(job_dir, handle, message_file):
     """Start the seat's wrapper with its first message, and print the wrapper's ack."""
     with open(message_file) as f:
         message = f.read()
-    push.save_driver_address(job_dir, live_seats)
     # One wrapper per seat: it holds job.log's lock for its whole life.
     for _ in range(5):
         log = os.open(os.path.join(job_dir, 'job.log'),
@@ -147,10 +147,10 @@ def run_wrapper(job_dir, handle, message, log, ack_fd):
     # HANDS_IDLE: the seconds a seat whose turns have all ended waits for the next send. Only the
     # tests set it, to keep one CLI across a recording's turns; it is not part of the interface.
     idle_grace = seconds(os.environ.pop('HANDS_IDLE', ''))
-    # Names no seat process may see. The driver's session stays out (pushes read DIR/driver).
+    # Keep the parent session and its credentials out of every seat process.
     # An opencode seat runs on the user's own login: OPENCODE_API_KEY would reach every tool's
     # shell, and unlock paid models.
-    for name in push.DRIVER_NAMES + ['OPENCODE_API_KEY']:
+    for name in DRIVER_NAMES + ('OPENCODE_API_KEY',):
         os.environ.pop(name, None)
     null = os.open(os.devnull, os.O_RDONLY)
     for source, target in ((null, 0), (log, 1), (log, 2)):   # its output goes to job.log
@@ -168,7 +168,15 @@ def send(job_dir, handle, message_file):
     alive (hands.py then relaunches the seat); 1 when the wrapper never reads."""
     with open(message_file) as f:
         message = f.read()
-    push.save_driver_address(job_dir, live_seats)
+    # A still-running wrapper from before pull-only delivery reads this address on each push.
+    # Detach it before handing that wrapper the next turn.
+    try:
+        os.unlink(os.path.join(job_dir, 'driver'))
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print('hands: cannot detach legacy driver: %s' % error, file=sys.stderr)
+        return 1
     provider = handle['provider']
     delivery = wires.PROVIDERS[provider].delivery
     for _ in range(150):   # a wrapper with no reader is starting or closing: wait for either
@@ -285,16 +293,12 @@ class Wrapper:
         self.stderr_offset = 0              # stderr.log before this launch types no failure
         self.first_turn = 0
         self.first_sent = False
-        self.outbox_offset = file_size(self.path('outbox.jsonl'))
         self.inbox_size = -1                # inbox.jsonl's size when last read
         self.next_mail_check = 0
         self.fifo_reader = None
         self.fifo_writer = None             # held open, so in.fifo never reads end of file
         self.fifo_partial = b''             # the start of an in.fifo line not yet ended
         self.waiting = []                   # delivered records not yet handed to the CLI
-        self.pushes_due = True              # send the pending pushes on the next pass: the last
-                                            # try found another sender, or the launch has not
-                                            # tried yet
         self.idle_grace = idle_grace        # seconds an idle seat waits for a send
         self.idle_since = None              # when the seat last became idle
         self.left = False                   # the loop ended because the seat was idle
@@ -344,19 +348,14 @@ class Wrapper:
             cli.interrupt()
         self.release_fifo()
         rc = self.closing_rc(exit_code(cli.close(2)))
-        self.push_outbox()
         self.close_out(cli, rc)
-        self.send_pushes(wait=True)   # also the one retry of a push that failed a moment ago
 
     def tick(self):
-        """Each pass of the loop: the first message, then once a second the outbox and inbox."""
+        """Each pass of the loop: the first message, then once a second the inbox."""
         if not self.send_first_message():
             return
         if time.time() >= self.next_mail_check:
             self.next_mail_check = time.time() + 1
-            if self.pushes_due:
-                self.send_pushes()
-            self.push_outbox()
             self.deliver_inbox()
 
     def hand_on(self, cli):
@@ -468,28 +467,6 @@ class Wrapper:
         """The latest turn a delivery expects."""
         return self.state.read().expected
 
-    # -- pushes to the driver
-
-    def push_outbox(self):
-        """Push each new outbox line (the seat's mail) to the driver."""
-        text, self.outbox_offset = read_lines(self.path('outbox.jsonl'), self.outbox_offset)
-        turn = self.state.read().turn if text else 0
-        for line in text.split('\n')[:-1]:
-            if not line.strip():
-                continue
-            mail = parse_json(line)
-            body = mail.get('text') if isinstance(mail, dict) else mail
-            self.push(turn, 'mail', 'mail to driver', str(body))
-
-    def push(self, turn, kind, what, text):
-        logged_at = push.log_push(self.job_dir, turn, kind, what, text)
-        if logged_at is not None:
-            self.send_pushes(logged_at=logged_at)
-
-    def send_pushes(self, logged_at=None, wait=False):
-        # When another sender holds the log, the next loop pass tries again.
-        self.pushes_due = push.send_pushes(self.job_dir, self.handle, logged_at, wait) == 'busy'
-
     # -- turns
 
     def record_event(self, line):
@@ -504,8 +481,7 @@ class Wrapper:
             write_atomic(self.path('session'), json.dumps(self.handle) + '\n')
 
     def close_turns(self, turns, rc):
-        """Each closed turn -> its status, result.txt, envelope, usage and turn_end events, and a
-        push to the driver. Every provider's turns end here."""
+        """Record each closed turn in its result file, envelope and events for every provider."""
         handle = self.handle
         for turn in turns:
             status = turn['status']
@@ -549,7 +525,6 @@ class Wrapper:
             self.record_event(event('turn_end', number, status=status, text=text, session=session,
                                     usage=turn['usage'], final=turn['final'], rc=turn_rc,
                                     reason=reason))
-            self.push(number, 'turn_end', status, text or reason or reset)
 
     def link_result(self, number):
         """Point result.txt at the latest ok turn's answer."""

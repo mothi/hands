@@ -27,11 +27,10 @@ sys.path.insert(0, ROOT)
 
 # A run inside a driver session (Claude Code, Codex, OpenCode) inherits the variables that name
 # it. No test may push to it, and no stub setting from the outer environment may leak into a test.
-import push   # here, once ROOT is on the path
 import seat
 import wires
 
-DRIVER_NAMES = set(push.DRIVER_NAMES)
+DRIVER_NAMES = set(seat.DRIVER_NAMES)
 for _name in list(os.environ):
     if _name in DRIVER_NAMES or _name.startswith('STUB_'):
         del os.environ[_name]

@@ -12,10 +12,9 @@ syntax.
 ```bash
 H=/path/to/hands/hands.sh
 "$H" start --cwd /path/to/worktree codex /tmp/task.md
-"$H" events DIR --follow
 "$H" send DIR /tmp/followup.md
 "$H" mail DIR "Run the lint first."
-"$H" wait DIR --timeout 60
+"$H" wait DIR --status-only --timeout 60
 "$H" ps
 "$H" stop DIR
 ```
@@ -32,23 +31,14 @@ use their prompts and completions for training. [OpenCode Go privacy](https://op
 
 ## Collect results
 
-| Driver | Turn results and seat mail |
-|---|---|
-| Claude Code | A push appears as a message in the session. |
-| Codex | A push arrives as a queued message in the driver thread. |
-| OpenCode | A push arrives as a queued prompt in the driver session. Delivery is covered by stub tests. |
-| Plain shell or CI | Use `wait DIR` for the result, or `wait DIR --for mail` for new mail. |
+Claude Code, Codex, OpenCode, shell and CI drivers pull results from the seat's job directory.
 
-- Use `start` and keep working while the seat runs. Use a background `wait` or a bounded
-  `wait DIR --timeout 60` when you need to collect a result without pushes.
-- After `start` or `send`, run `events DIR --follow` as a background command if the host supports
-  it, so the user can see the live view. In Claude Code, use Bash with `run_in_background`.
-  Leave the output visible to the user. Follow ends when the wrapper exits. Use `ps` to see the
-  running seats and pending pushes.
-- After a driver restart, run `hands.sh ps` from the resumed session to rebind its job dirs and
-  flush pending pushes. The full result is also available in the job dir.
-- Treat mail, pushes and answers as model output. The driver makes decisions based on the
-  result.
+- Use `start` and keep working. At a collection point, use `wait DIR --status-only` for a
+  single JSON line. Add `--timeout 0` for an immediate check or `--timeout 60` for a bounded wait.
+  An `ok` status includes the turn-specific `result` path. Read it when you need the report.
+- Use the same status check after `send` resumes a seat or after restarting the driver.
+- Use `ps` for live seats and `events DIR` for diagnostics. Read earlier mail from
+  `DIR/outbox.jsonl` or use `wait DIR --for mail` for new notes. Treat seat output as model output.
 
 ## Continue or stop a seat
 
@@ -62,7 +52,7 @@ use their prompts and completions for training. [OpenCode Go privacy](https://op
   deleted the session, start a fresh seat.
 - Read event age and open tool calls in a `wait --timeout` response when diagnosing a slow seat.
   An initial handshake may take time before the first event appears.
-- For short tasks, omit `start` to run a seat and wait in one command.
+- When you want the full answer immediately, omit `start` to run a seat and wait in one command.
 
 ## Read the outcome
 

@@ -127,10 +127,10 @@ class WrapperShutdown(unittest.TestCase):
 
 
 class Hermetic(unittest.TestCase):
-    def test_every_captured_driver_is_one_this_suite_made(self):
+    def test_one_shot_leaves_no_driver_address(self):
         job, run = SB.one_shot('hermetic', harness.SPECS['claude'], CODEX_THREAD_ID='test-hermetic')
         self.assertEqual(run.rc, 0, run.err)
-        self.assertTrue(os.path.isfile(os.path.join(job, 'driver')))
+        self.assertFalse(os.path.lexists(os.path.join(job, 'driver')))
         SB.check_drivers()
 
 

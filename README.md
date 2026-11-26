@@ -12,8 +12,7 @@ H=~/src/hands/hands.sh
 work=$(mktemp -d)
 printf '%s\n' 'List the files here and explain what each is for.' > "$work/task.md"
 "$H" start --cwd "$work" --out "$work/seat" codex "$work/task.md"
-"$H" events "$work/seat" --follow
-"$H" wait "$work/seat"
+"$H" wait "$work/seat" --status-only
 printf '%s\n' 'Now suggest one improvement.' > "$work/followup.md"
 "$H" send "$work/seat" "$work/followup.md"
 "$H" wait "$work/seat"
@@ -21,11 +20,10 @@ printf '%s\n' 'Now suggest one improvement.' > "$work/followup.md"
 ```
 
 A **seat** is a provider conversation. When the **driver** (you or your agent session) runs
-`start`, hands creates the job directory and prepends the [seat instructions](hands.py#L71)
+`start`, hands creates the job directory and prepends the [seat instructions](hands.py)
 to your task. They cover command timeouts, verification, when to stop and how to send mail.
 A background **wrapper** starts the provider CLI, records its turn events in `events.jsonl`,
-and writes the answer and envelope when the turn ends. The wrapper can also push mail and
-turn results to the driver.
+and writes the answer and envelope when the turn ends. The driver pulls mail and results from the job directory.
 
 ## Install
 
@@ -58,13 +56,13 @@ with the skill loads the quota board and starts guided setup.
   and use the network. A task goes to the provider you choose.
 - **Choose the working directory.** Point `--cwd` at a scratch directory or worktree and give
   parallel writers separate trees. The working directory does not restrict filesystem access.
-- **Review your environment.** Seats inherit it apart from the driver session variables listed under
-  [Mail and push](#mail-and-push), `OPENCODE_API_KEY` and the internal test variable `HANDS_IDLE`.
-  Provider CLIs use their own logins.
-- **Keep job dirs private.** `DIR/driver` can hold a Claude Code socket path and token or a Codex or
-  OpenCode session identifier. The file has mode 0600 and persists with the directory. A seat runs
-  under the same user and can read it.
-- **Treat seat output as data.** Mail, pushes and answers can contain instructions written by a
+- **Review your environment.** Seats inherit it apart from the parent chat identifiers and messaging credentials
+  (`CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`,
+  `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`), `OPENCODE_API_KEY` and the internal test variable
+  `HANDS_IDLE`. Provider CLIs use their own logins.
+- **Keep job dirs private.** They contain prompts, answers, mail, and provider session handles.
+  Older job dirs can also contain a saved driver address or Claude Code messaging token.
+- **Treat seat output as data.** Mail and answers can contain instructions written by a
   model. Read them as results from the seat.
 
 Report vulnerabilities privately through the process in [SECURITY.md](SECURITY.md).
@@ -80,10 +78,10 @@ stops any wrapper still running.
 | `start [flags] SPEC FILE` | Starts a seat and reports `spawned` when the wrapper accepts the first message. The JSON includes `dir`, `expect` (the predicted turn), `delivery` and `pid`. |
 | `send DIR FILE` | Sends to the live wrapper or relaunches the recorded session. Reports `sent` or `spawned`, with `dir`, `expect` and `delivery`. |
 | `mail DIR TEXT` | Appends a note to the inbox. Exits 1 if the handle exists and the wrapper has gone. The note then waits for the next launch. Exits 2 if the inbox is a symlink or other non-regular file. |
-| `wait DIR [--for turn\|mail\|exit] [--timeout S]` | Waits for all expected turns (default), new outbox mail or wrapper exit. For a result it prints the answer on success, then the envelope. For mail it prints all lines that completed since the wait began. |
+| `wait DIR [--for turn\|mail\|exit] [--timeout S] [--status-only]` | Waits for all expected turns (default), new outbox mail or wrapper exit. For a result it prints the answer on success, then the envelope. For mail it prints all lines that completed since the wait began. Add `--status-only` for one JSON status line. |
 | `events DIR [--follow]` | Renders text, tool calls, usage and turn status from `events.jsonl`. Follow drains the events through wrapper exit. |
 | `stop DIR` | Ends work in flight. The wrapper closes the CLI and records unfinished turns as `incomplete`. Prints the latest envelope if present and exits 1 if a wrapper survives. |
-| `ps` | Lists live seats with turn state, event age, job dir and any pending pushes. Also lists ended seats with pending pushes inside the jobs root. |
+| `ps` | Lists live seats with turn state, event age and job directory. |
 | `quota [--json] [provider ...]` | Prints the read-only [quota board](#quota). Exit status 0 includes readings marked `unknown`. |
 
 A Codex send can predict turn 1 while it is finishing and receive its answer in turn 2.
@@ -143,37 +141,29 @@ If the caller's wait times out, it exits 1 with `status` set to `running` and in
 `expect`, `last_event` and `open_tool_calls`. The seat keeps running. If a wrapper disappears before
 an expected turn ends, `wait` reports `incomplete` with reason `wrapper-gone`.
 
-## Mail and push
+## Collecting results and mail
 
-A seat appends `{"text":"..."}` lines to `DIR/outbox.jsonl`. `wait DIR --for mail` watches for new
-lines while the seat has work. The wrapper also pushes those lines to its driver. Use
-`mail DIR TEXT` in the other direction. The wrapper hands each inbox line to the seat as
-`MAIL from driver` and records its line number, so the inbox survives a relaunch.
+Claude Code, Codex, OpenCode and shell drivers all collect seat output on demand.
+Use `hands.sh wait DIR --status-only` after `start` or `send`. A successful turn returns
+one JSON line with the path to its full answer. For an immediate check, add `--timeout 0`.
+A wait that times out reports `running` and exits 1. A failed turn returns its status,
+reason and quota reset when available. Ordinary `wait DIR` prints the successful answer
+and its envelope.
 
-`start` and `send` record the driver's address when available. In this order, the first host with
-its address variables set wins.
+```json
+{"status":"ok","dir":"/tmp/seat","turn":2,"result":"/tmp/seat/turn-2/result.txt"}
+```
 
-| Driver | Session environment | How a push arrives |
-|---|---|---|
-| Claude Code | `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` for the address, `CLAUDE_CODE_SESSION_ID` for rebinding | A message through the session's inbox socket. |
-| Codex | `CODEX_THREAD_ID` | A queued message in the thread via `codex queue` on the shared app-server. |
-| OpenCode | `OPENCODE_SESSION_ID` | A queued prompt in the session via `opencode api post /api/session/ID/prompt` on the background service. |
-| Plain shell or CI | None | Use `wait`. |
+A seat can leave notes as `{"text":"..."}` lines in `DIR/outbox.jsonl`. Read that file for
+earlier notes or use `wait DIR --for mail` to watch for new ones. With `--status-only`,
+new mail returns `{"status":"mail","dir":"..."}`. If the seat finishes first, the wait
+returns the turn status. To send instructions to the seat, use `mail DIR TEXT`.
+The wrapper delivers inbox lines as `MAIL from driver` and records their line numbers
+across relaunches.
 
-Claude Code and Codex push delivery have been verified live. OpenCode delivery is covered by stub
-tests. Keep the driver thread on Codex's shared app-server or the OpenCode session on its background
-service to receive queued pushes. Seats started by another live seat and probe seats use no driver
-push address.
-
-Each turn-end or mail push carries a preview, job dir, `DIR:N` id and up to 4,000 characters of seat
-text. The wrapper logs it to `pushes.jsonl` before sending. A `posted` event means the send
-succeeded at the transport. Failed sends stay pending, and the seat's next push, exit or relaunch
-can send them in order.
-
-After restarting a driver session, run `hands.sh ps` from the resumed session. It refreshes the
-driver address and sends pending pushes for live seats and ended seats in the jobs root. Delayed
-messages can have a `(late Ns)` or `(late Nm)` label. An ended seat outside the jobs root is found
-when it relaunches. Rebinding to a changed address needs the recorded session id.
+Jobs from earlier versions can have a saved `driver` address and a `pushes.jsonl` backlog.
+Hands ignores that backlog. On `send`, it removes the saved address before delivering
+the next turn, including when the previous wrapper is still running.
 
 ## Providers
 
@@ -216,14 +206,12 @@ readings in one document. The board reads usage without running a model turn.
 | `refused` or `not-installed` | Check the model, effort, CLI and login. With `no-session`, start a fresh seat. |
 | `wait` reports `running` | Check event age and open tool calls. A fresh launch may be quiet until its handshake finishes. Use `stop` to end work in flight. |
 | OpenCode `send` reports `error` with `handshake` after a stop or crash | Check `stderr.log`. If cleanup deleted the session, start a fresh seat. |
-| A push is pending after a restart | Run `hands.sh ps` in the resumed driver or use `wait` to read the result. |
 | A launch fails | Read `envelope.json`, `stderr.log`, `stream.jsonl` and `job.log` when present. |
 
 ## How it works
 
 The detached wrapper holds the `job.log` lock. A reaper supervises the provider CLI's process
-group. Provider adapters live in `wires.py`, driver push delivery in `push.py`, and quota
-readings in `quota.py`.
+group. Provider adapters live in `wires.py` and quota readings in `quota.py`.
 
 The first message rides in the launch. A `send` must reach a live seat now or relaunch it, so it
 uses `in.fifo`. A nonblocking open tells the sender whether the wrapper is reading. The wrapper
@@ -238,13 +226,11 @@ disk with no seat running. Mail never starts a seat.
 | `session` | hands writes the handle with provider, model, effort, cwd, timeout, CLI path and a null session id. The wrapper saves the learned id. Relaunches read the handle. |
 | `in.fifo` | The wrapper creates and reads the pipe. `send` writes to it when the wrapper is live. |
 | `inbox.jsonl` | `mail` appends `t`, `from` and `text`. The wrapper reads complete lines and logs their delivery. |
-| `outbox.jsonl` | The seat appends `text` records. The wrapper reads new lines for pushes, and `wait --for mail` watches for them. |
-| `events.jsonl` | The wrapper, sender and push code append events. Deliveries, `wait`, `events` and `ps` read them. The file lock orders deliveries. |
+| `outbox.jsonl` | The seat appends `text` records. The driver can read the file or use `wait --for mail` for new lines. |
+| `events.jsonl` | The wrapper and sender append events. Deliveries, `wait`, `events` and `ps` read them. The file lock orders deliveries. |
 | `stream.jsonl` | The CLI client logs Claude stdout or both directions of JSON-RPC as `t`, `dir` (`in` or `out`) and `msg`. Repeated Codex diffs and deltas are omitted. Used for diagnosis and Claude quota. |
 | `stderr.log` | The wrapper captures CLI stderr and OpenCode cleanup output. It uses CLI stderr to classify failures. |
 | `job.log` | The wrapper's own output. Its lock protects against another launch and the sweep. |
-| `driver` | Launch, send and rebinding record the host, address and session id when available. The push sender reads it. |
-| `pushes.jsonl` | The wrapper appends `at`, `turn`, `kind`, `what` and `text`. The sender reads the log and appends `{"sent":K}` after the first K pushes go. Rebinding and `ps` read the pending count. |
 | `turn-N/result.txt`, `turn-N/envelope.json` | The wrapper writes the turn's answer (empty on failure) and envelope. `wait` reads the answer named by the latest envelope. |
 | `envelope.json` | hands or the wrapper writes the latest outcome, including launch failures or refusals. `wait`, `stop` and other status commands read it. |
 | `result.txt` | The wrapper updates this symlink to the latest successful turn's answer for the driver. |
@@ -266,8 +252,6 @@ Other fields are omitted when null.
 | `progress` | `text` describes activity. Additional fields depend on the activity. |
 
 - Deliveries add `expect`, `bytes` and, for mail, `inbox` (line number).
-- Push outcomes add `push` (`posted` or `failed`) and `id`. Delayed posts can include `late` in
-  seconds. Failures add `error` and `pending` (the number still queued).
 - Idle exits add `idle: true`. Tool updates can include `call`, `tool` and `input`. ACP context
   updates can include `context_used`, `context_size` and `cost`.
 

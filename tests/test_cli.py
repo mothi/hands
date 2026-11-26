@@ -74,17 +74,15 @@ class CommandLine(unittest.TestCase):
         self.assertIn('--effort <tier>', run.out)
         self.assertRegex(run.out, re.compile('^envelope:', re.M))
 
-    def test_help_does_not_rebind_the_driver(self):
+    def test_start_help_and_missing_args_print_usage(self):
         for args, rc in ((['--help'], 0), (['start', '--cwd', SB.work, '-h'], 0), ([], 2)):
-            with self.subTest(args=args), mock.patch.object(hands, 'rebind') as rebind, \
+            with self.subTest(args=args), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(hands.main(args), rc)
                 self.assertIn('--effort <tier>', out.getvalue())
-                rebind.assert_not_called()
 
     def test_a_help_flag_can_be_an_option_value_or_a_prompt_file(self):
-        with mock.patch.object(hands, 'rebind'), \
-                mock.patch.object(hands, 'start_seat', return_value=0) as start:
+        with mock.patch.object(hands, 'start_seat', return_value=0) as start:
             self.assertEqual(hands.main(['start', '--cwd', '--help', 'claude', '-h']), 0)
         provider, prompt, options = start.call_args.args
         self.assertEqual((provider, prompt, options.cwd), ('claude', '-h', '--help'))
@@ -406,7 +404,7 @@ class Verbs(unittest.TestCase):
 
     def test_a_bad_wait_argument_is_one_usage_line(self):
         job, _ = SB.one_shot('wait-args', 'claude:sonnet', task=SB.path('nope.md'))
-        usage = ' (usage: hands.sh wait DIR [--for turn|mail|exit] [--timeout S])\n'
+        usage = ' (usage: hands.sh wait DIR [--for turn|mail|exit] [--timeout S] [--status-only])\n'
         for args, problem in ((['--timeout', 'x'], '--timeout takes seconds'),
                               (['--for', 'nothing'],
                                "--for takes turn, mail or exit, not 'nothing'"),
@@ -580,7 +578,6 @@ class LiveSeats(unittest.TestCase):
     def test_ps_with_no_live_seat_says_so(self):
         err = io.StringIO()
         with mock.patch.object(hands.seat, 'live_seats', return_value=[]), \
-                mock.patch.object(hands.push, 'seats_with_pending', return_value=[]), \
                 contextlib.redirect_stderr(err):
             self.assertEqual(hands.ps(), 0)
         self.assertEqual(err.getvalue(), 'hands: no live seats\n')

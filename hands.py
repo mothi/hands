@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """hands: run a task on another provider's coding-agent CLI (claude, codex, opencode) as a
-subagent seat. Each CLI keeps its own login; hands stores no credentials (each start and send
-from a driver session writes that session's address, for Claude Code its push socket path and
-token, to DIR/driver, which stays until the job dir is deleted: README, Security model).
+subagent seat. Each CLI keeps its own login. The driver collects results from the job directory.
 
   hands.sh start [opts] provider[:model] prompt-file
         wait for the wrapper to accept the prompt, then report: {"status":"spawned","dir":DIR,...}
@@ -11,8 +9,8 @@ token, to DIR/driver, which stays until the job dir is deleted: README, Security
   hands.sh send DIR FILE          the next turn (a seat whose process is gone relaunches on its
         session: a seat's CLI runs while it has a turn, and ends when its last turn ends)
   hands.sh mail DIR TEXT          a driver line, which the seat's live wrapper delivers
-  hands.sh wait DIR [--for turn|mail|exit] [--timeout S]
-        wait until the turn ends, then print the answer and the envelope
+  hands.sh wait DIR [--for turn|mail|exit] [--timeout S] [--status-only]
+        wait until the turn ends and print the answer and envelope, or just status with --status-only
   hands.sh events DIR [--follow]  a readable view of DIR/events.jsonl
   hands.sh stop DIR               end a turn in flight: the seat closes as at its deadline, and
         its envelope still lands (a seat whose turns have all ended is gone already)
@@ -54,7 +52,6 @@ import tempfile
 import time
 
 import jobfiles
-import push
 import quota
 import seat
 import wires
@@ -76,8 +73,8 @@ fix ships a test that fails with the fix reverted — show both runs. Shut down 
 you booted. Put your report IN the final message, never before a later verification
 step. If a file you must edit is not yours, stop and report BLOCKED with the handoff as
 your first line — never "done".
-MAIL. To message the driver, append one JSON line {"text":"..."} to the outbox.jsonl in
-your job dir (the last line of this prompt names it). Mail from the driver arrives as a
+MAIL. To leave a note for the driver to collect, append one JSON line {"text":"..."} to
+outbox.jsonl in your job dir (named below). Mail from the driver arrives as a
 message that starts "MAIL from driver".
 """
 
@@ -94,7 +91,6 @@ def main(args):
     if verb == 'quota':
         return quota.main(args[1:])
     if verb in ('ps', 'send', 'mail', 'wait', 'events', 'stop'):
-        rebind()
         if verb == 'ps':
             if len(args) != 1:
                 say('usage: hands.sh ps')
@@ -136,23 +132,9 @@ def main(args):
     if not options.probe and len(args) < 2:
         print(__doc__.rstrip())
         return 2
-    rebind()
     if options.probe:
         return probe(options.probe)
     return start_seat(args[0], args[1], options)
-
-
-def rebind():
-    """Point this session's seats at its address now, and send the pushes they have pending.
-    A Claude Code restart moves a resumed session to a new socket and token, so the pushes its
-    seats sent meanwhile failed; this command sends them."""
-    rebound, served = push.rebind_seats(seat.JOBS, seat.live_seats)
-    if rebound:
-        say("this session's address changed (a restart?): %d seat(s) now push to it: %s"
-            % (len(rebound), ' '.join(rebound)))
-    if served:
-        say('%d seat(s) had pending pushes this session missed; they are posted now: %s'
-            % (len(served), ' '.join(served)))
 
 
 def seat_line(job_dir):
@@ -419,10 +401,15 @@ def is_job_dir(path):
 
 
 def wait_args(args):
-    """wait's flags -> (mode, timeout), or None after saying what is wrong."""
+    """wait's flags -> (mode, timeout, status_only), or None after saying what is wrong."""
     mode, timeout, problem = 'turn', None, ''
+    status_only = False
     while args and not problem:
         flag, value = args[0], args[1] if len(args) > 1 else None
+        if flag == '--status-only':
+            status_only = True
+            args = args[1:]
+            continue
         if flag not in ('--for', '--timeout'):
             problem = 'unknown argument %s' % flag
         elif value is None:
@@ -437,9 +424,9 @@ def wait_args(args):
                 problem = '--timeout takes seconds'
         args = args[2:]
     if problem:
-        say('%s (usage: hands.sh wait DIR [--for turn|mail|exit] [--timeout S])' % problem)
+        say('%s (usage: hands.sh wait DIR [--for turn|mail|exit] [--timeout S] [--status-only])' % problem)
         return None
-    return mode, timeout
+    return mode, timeout, status_only
 
 
 def mail(job_dir, handle, words):
@@ -460,7 +447,7 @@ def mail(job_dir, handle, words):
     return 0
 
 
-def wait(job_dir, handle, mode, timeout):
+def wait(job_dir, handle, mode, timeout, status_only=False):
     """Wait for the seat's turn to end (mode turn), for new mail (mail), or for its exit (exit),
     and print what came. A dir with no handle is waited on until its envelope lands."""
     started = time.time()
@@ -475,18 +462,21 @@ def wait(job_dir, handle, mode, timeout):
             if size > outbox_size:
                 text, _ = jobfiles.read_lines(outbox, outbox_offset)
                 if text:
-                    sys.stdout.write(text)
+                    if status_only:
+                        print(seat.one_line({'status': 'mail', 'dir': job_dir}))
+                    else:
+                        sys.stdout.write(text)
                     return 0
                 outbox_size = size
         if handle and mode != 'exit' and state.expected and state.ended >= state.expected:
-            return print_result(job_dir)   # an idle seat mails nothing more
+            return print_result(job_dir, status_only)   # an idle seat mails nothing more
         if checks % 4 == 0:
             if handle:
                 alive = seat.wrappers(job_dir)
             else:
                 alive = not os.path.exists(os.path.join(job_dir, 'envelope.json'))
             if not alive:
-                return print_last(job_dir, handle, state)
+                return print_last(job_dir, handle, state, status_only)
         if timeout is not None and time.time() - started >= timeout:
             print(seat.one_line({'status': 'running', 'dir': job_dir, 'turn': state.turn,
                                  'expect': state.expected, 'last_event': state.last_event,
@@ -496,7 +486,7 @@ def wait(job_dir, handle, mode, timeout):
         time.sleep(0.25)
 
 
-def print_last(job_dir, handle, state):
+def print_last(job_dir, handle, state, status_only):
     """The seat is gone: print its last turn, unless a delivered turn never ended."""
     if handle and state.read().expected and state.ended < state.expected:
         # No wrapper is left to end that turn. Never print the previous turn's answer as its
@@ -504,20 +494,28 @@ def print_last(job_dir, handle, state):
         print(seat.one_line({'status': 'incomplete', 'reason': 'wrapper-gone', 'dir': job_dir,
                              'turn': state.expected, 'session': handle.get('session')}))
         return 1
-    return print_result(job_dir)
+    return print_result(job_dir, status_only)
 
 
-def print_result(job_dir):
-    """A turn's answer (when it is ok), then its envelope line -> the exit code."""
+def print_result(job_dir, status_only):
+    """Print one status record, or the successful answer followed by its envelope."""
     envelope = jobfiles.read_json(os.path.join(job_dir, 'envelope.json'))
     if envelope is None:
         print(seat.one_line({'status': 'error', 'dir': job_dir, 'reason': 'no envelope'}))
         return 1
-    if envelope.get('status') == 'ok':   # an ok envelope names its turn, whose answer is written
-        with open(os.path.join(job_dir, 'turn-%s' % envelope['turn'], 'result.txt')) as f:
-            print(f.read().rstrip('\n'))
-    print(seat.printed(envelope))
-    return 0 if envelope.get('status') == 'ok' else 1
+    ok = envelope.get('status') == 'ok'
+    if status_only:
+        summary = {k: envelope[k] for k in ('status', 'dir', 'turn', 'reason', 'reset')
+                   if envelope.get(k) is not None}
+    if ok:
+        report = os.path.join(job_dir, 'turn-%s' % envelope['turn'], 'result.txt')
+        if status_only:
+            summary['result'] = report
+        else:
+            with open(report) as f:
+                print(f.read().rstrip('\n'))
+    print(seat.one_line(summary) if status_only else seat.printed(envelope))
+    return 0 if ok else 1
 
 
 def stop(job_dir):
@@ -666,21 +664,15 @@ def events(job_dir, follow):
 
 
 def ps():
-    """Print one line per live seat: its provider and model, what it is doing, when its last
-    event came, how many pushes its driver has not taken yet (when any), and its dir; then one
-    per ended seat in the jobs root with pushes pending."""
+    """List live seats with their turn state, last event age and job directory."""
     job_dirs = seat.live_seats()
-    ended = [job_dir for job_dir in push.seats_with_pending(seat.JOBS) if job_dir not in job_dirs]
-    if not job_dirs and not ended:
+    if not job_dirs:
         say('no live seats')
-    for job_dir in job_dirs + ended:
+    for job_dir in job_dirs:
         handle = jobfiles.read_json(os.path.join(job_dir, 'session')) or {}
         state = seat.SeatState(job_dir).read()
         name = ':'.join(part for part in (handle.get('provider'), handle.get('model')) if part)
-        what = 'ended after turn %d' % state.ended if job_dir in ended else doing(job_dir, state)
-        count = push.pending_count(job_dir)
-        pending = ' · %d push(es) pending' % count if count else ''
-        print('%-24s %s · %s%s · %s' % (name, what, ago(state.last_event), pending, job_dir))
+        print('%-24s %s · %s · %s' % (name, doing(job_dir, state), ago(state.last_event), job_dir))
     return 0
 
 
@@ -783,7 +775,7 @@ def probe(which):
 
     Claude's ping also refreshes the quota board (its stream's rate_limit_event is the claude
     reading). A probe never pushes to the driver."""
-    env = {k: v for k, v in os.environ.items() if k not in push.DRIVER_NAMES}
+    env = {k: v for k, v in os.environ.items() if k not in seat.DRIVER_NAMES}
     providers = list(wires.PROVIDERS) if which == 'all' else which.split()
     sweep()
     rc = 0

@@ -1421,7 +1421,7 @@ def launch(handle, wrap, stderr_path, stream_path, last_turn, owner):
     its client logs what it says to stream_path. The seat numbers its turns after last_turn and
     calls methods on owner inline. While a callback runs, the wrapper waits to read more CLI output.
       record_event(line)             append a provider event
-      close_turns(turns, rc)         write outcomes and notify the driver
+      close_turns(turns, rc)         write outcomes to the job directory
       closing_rc(rc)                 account for a stop or deadline
       forget_session(session, turn)  delete an abandoned OpenCode session
       expected()                     read the latest expected turn for Claude
