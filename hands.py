@@ -777,7 +777,7 @@ def probe(which):
 
     Claude's ping also refreshes the quota board (its stream's rate_limit_event is the claude
     reading). A probe never pushes to the driver."""
-    env = {k: v for k, v in os.environ.items() if k not in seat.DRIVER_NAMES}
+    env = seat.without_driver()
     providers = list(wires.PROVIDERS) if which == 'all' else which.split()
     sweep()
     rc = 0

@@ -316,6 +316,9 @@ class Translation(unittest.TestCase):
 
     def test_usage_is_normalized_per_provider(self):
         cases = [
+            ({'input_tokens': 2139, 'output_tokens': 21, 'thinking_tokens': 19,
+              'cache_read_tokens': 10349}, 'agy',
+             {'in': 2139, 'out': 21, 'cache_read': 10349, 'reasoning': 19}),
             ({'inputTokens': 197, 'outputTokens': 3, 'totalTokens': 12764, 'thoughtTokens': 20,
               'cachedReadTokens': 12544}, 'opencode',
              {'in': 197, 'out': 23, 'cache_read': 12544, 'reasoning': 20}),
@@ -371,7 +374,8 @@ class Translation(unittest.TestCase):
 
     def test_the_suite_carries_no_driver_session(self):
         names = {'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
-                 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'OPENCODE_SESSION_ID'}
+                 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'OPENCODE_SESSION_ID',
+                 'ANTIGRAVITY_CSRF_TOKEN', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CONVERSATION_ID'}
         self.assertFalse(names & set(os.environ))
 
 

@@ -58,3 +58,6 @@ Codex identity fields in these fixtures are synthetic.
   the tool list is shortened.
 - `agy-write.jsonl` uses the same CLI, model, stream formats and sanitization.
   A live Hands seat wrote a scratch file and answered a queued question about its name.
+- `agy-auth.jsonl` is the stdout of Antigravity CLI 1.6.7 under Hands with an
+  empty HOME and no login. Authentication failed before model selection or init.
+  The record contains no session ID, paths, timestamps or credentials.

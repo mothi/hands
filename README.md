@@ -60,7 +60,9 @@ with the skill loads the quota board and starts guided setup.
 - **Review your environment.** Seats inherit it apart from the parent chat identifiers and messaging credentials
   (`CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`,
   `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`), `OPENCODE_API_KEY` and the internal test variable
-  `HANDS_IDLE`. Provider CLIs use their own logins.
+  `HANDS_IDLE`. Seats, probes and quota commands also drop Antigravity's parent session
+  identifiers, language server address and CSRF token, agent metadata and UI bootstrap flag.
+  They keep `ANTIGRAVITY_APP_DATA_DIR` so the CLI can find its own configuration and login.
 - **Keep job dirs private.** They contain prompts, answers, mail, and provider session handles.
   Older job dirs can also contain a saved driver address or Claude Code messaging token.
 - **Treat seat output as data.** Mail and answers can contain instructions written by a
@@ -173,12 +175,13 @@ the next turn, including when the previous wrapper is still running.
 | `claude` | Defaults to `sonnet`. Uses `claude -p` with stream JSON, `bypassPermissions`, strict MCP config, and hooks, auto-memory and background tasks disabled. To sign in, run `claude`. | Steers through stdin. Claude may queue a message for another turn. |
 | `codex` | Defaults to the CLI's configured model. Uses a private app-server on stdio with `danger-full-access`, live web search, approvals set to `never`, and hooks and memories disabled. Sign in with `codex login`. | `turn/start` steers a running turn or opens the next. |
 | `opencode` | Requires `provider/model`, for example `--effort low opencode:opencode-go/deepseek-v4.1-flash`. Uses `opencode acp` with your normal login, store and plugins. Sign in with `opencode auth login`. | Queues while a turn runs. For tool permissions, hands prefers allow-once and otherwise uses the first allow option, if offered. |
-| `agy` | Uses Google Antigravity CLI with your login and configured model. Sign in with `agy login` and list model IDs with `agy models`. Hands enables `--dangerously-skip-permissions` and disables slash commands. | Queues one turn per message. A later `send` resumes the saved conversation ID. |
+| `agy` | Uses Google Antigravity CLI with your login and configured model. Sign in with `agy login` and list model IDs with `agy models`. Each seat uses an embedded server (`--no-server`) with `--dangerously-skip-permissions` and slash commands disabled. | Queues one turn per message. A later `send` resumes the saved conversation ID. |
 
 For Gemini Helium, choose the variant from `agy models`, for example
 `./hands.sh start --cwd /path/to/worktree agy:gemini-helium-low task.md`.
-Hands passes an optional `--effort` through to `agy`. Antigravity can load your configured
-hooks and plugins. Use a trusted workspace.
+For model IDs ending in an effort tier, omit `--effort` or match that tier. For example,
+`agy:gemini-4-neon-low` accepts `--effort low` and rejects `--effort high`.
+Antigravity can load your configured hooks and plugins. Use a trusted workspace.
 
 Claude and Codex use their defaults when `--effort` is absent. Typical values are `low`, `medium`,
 `high`, `xhigh` and `max`, with `ultra` available for some Codex models. These values pass through

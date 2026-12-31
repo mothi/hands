@@ -104,7 +104,8 @@ RESET_TEXT = re.compile(r'resets? (at )?[A-Za-z0-9:. apm/-]{3,40}|again at [A-Za
                         re.I)
 AUTH_TEXT = re.compile(r'not logged in|login required|unauthorized|'
                        r'invalid[ _-]?(api[ _-]?)?key|missing api[ _-]?key|oauth session expired|'
-                       r'failed to authenticate|requires a credential', re.I)
+                       r'authentication (required|failed)|failed to authenticate|'
+                       r'requires a credential', re.I)
 
 
 def classify(text):
@@ -754,7 +755,7 @@ class ClaudeSeat(StreamSeat):
 def agy_command(handle):
     argv = [handle.get('cli') or 'agy', '--input-format', 'stream-json',
             '--output-format', 'stream-json', '--dangerously-skip-permissions',
-            '--disable-slash-commands']
+            '--disable-slash-commands', '--no-server']
     for key, flag in [('model', '--model'), ('effort', '--effort'), ('session', '--conversation')]:
         if handle.get(key):
             argv += [flag, handle[key]]
@@ -763,6 +764,11 @@ def agy_command(handle):
 
 class AgyTranslator(StreamTranslator):
     provider = 'agy'
+    cancelled = ('CANCELED', 'CANCELLED', 'INTERRUPTED')
+
+    def open_turn(self):
+        self.finished_steps = set()
+        return super().open_turn()
 
     def feed(self, line):
         kind = line.get('event')
@@ -778,15 +784,20 @@ class AgyTranslator(StreamTranslator):
         if closed is None:
             return self.stray(kind)
         if kind == 'result':
-            status = 'ok' if data.get('status') == 'SUCCESS' else 'error'
-            answer = data.get('response')
-            if not isinstance(answer, str):
-                answer = ''
+            outcome = data.get('status')
+            answer = ''
             error = ''
-            if status == 'error':
-                error = str(data.get('error') or answer or data.get('status'))
+            if outcome == 'SUCCESS':
+                status = 'ok'
+                if isinstance(data.get('response'), str):
+                    answer = data['response']
+            elif outcome in self.cancelled:
+                status = 'cancelled'
+            else:
+                status = 'error'
+                # A partial response is model text, never a provider diagnostic.
+                error = str(data.get('error') or outcome or 'unknown status')
                 self.emit('error', text=clip(error))
-                answer = ''
             # Result usage includes all previous turns, even after a relaunch.
             raw = self.current.usage
             if not raw and data.get('num_turns') == 1:
@@ -795,6 +806,13 @@ class AgyTranslator(StreamTranslator):
             return closed + [self.close(status, answer, usage, 'field', error)]
 
         state = data.get('state')
+        index = data.get('step_index')
+        terminal = state in ('DONE', 'ERROR', 'FAILED') or state in self.cancelled
+        if index is not None:
+            if index in self.finished_steps:
+                return closed
+            if terminal:
+                self.finished_steps.add(index)
         if state == 'DONE' and data.get('usage'):
             self.current.usage = add_usage(self.current.usage, data['usage'])
         if data.get('text_delta'):
@@ -802,16 +820,18 @@ class AgyTranslator(StreamTranslator):
         if data.get('step_type') == 'tool':
             info = data.get('tool_info') or {}
             name = data.get('tool_name') or info.get('name')
-            call = str(data.get('step_index'))
+            call = str(index)
             calls = self.current.open_calls
             if call not in calls:
                 self.tool_call(name, call, info.get('parameters'))
                 calls[call] = name
-            if state in ('DONE', 'ERROR', 'FAILED', 'CANCELLED'):
-                calls.pop(call)
+            if terminal:
+                name = calls.pop(call) or name
                 output = info.get('error') or info.get('output')
-                self.emit('tool_result', call=call, output=clip(output),
-                          status='ok' if state == 'DONE' and not info.get('error') else 'error')
+                status = 'ok' if state == 'DONE' and not info.get('error') else 'error'
+                if state in self.cancelled:
+                    status = 'cancelled'
+                self.emit('tool_result', tool=name, call=call, output=clip(output), status=status)
         return closed
 
 

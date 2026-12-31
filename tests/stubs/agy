@@ -7,8 +7,14 @@ import sys
 import stub
 
 stub.log_launch()
+mode = stub.setting('MODE')
+if mode == 'auth':
+    with open(os.path.join(stub.FIXTURES, 'agy-auth.jsonl')) as stream:
+        stub.write_line(json.loads(next(stream)))
+    sys.exit(1)
+
 name = 'multi' if '--conversation' in sys.argv else 'read'
-if stub.setting('MODE') == 'write':
+if mode == 'write':
     name = 'write'
 path = os.path.join(stub.FIXTURES, 'agy-' + name + '.jsonl')
 with open(path) as stream:
@@ -17,12 +23,22 @@ with open(path) as stream:
         stub.log('in', line=line.strip())
         message = json.loads(line)
         assert message['event'] == 'user' and message['message']['content']
-        if stub.setting('MODE') == 'quota':
+        if mode == 'park':
+            stub.log('parked')
+            sys.stdin.read()
+            break
+        if mode == 'failure':
+            stub.write_line({'event': 'result', 'result': {'status': stub.setting('STATUS'),
+                             'response': stub.setting('PARTIAL', '')}})
+            break
+        if mode == 'quota':
             stub.write_line({'event': 'result', 'result': {'status': 'ERROR',
                              'error': 'Quota exceeded, resets at 4pm', 'response': 'partial'}})
             break
         for record in stream:
             data = json.loads(record)
+            if mode == 'changed' and data['event'] == 'result':
+                data['result']['conversation_id'] = 'different-session'
             stub.write_line(data)
             if data['event'] == 'result':
                 break

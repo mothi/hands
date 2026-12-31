@@ -32,7 +32,7 @@ import threading
 import time
 
 import wires
-from seat import JOBS
+from seat import JOBS, without_driver
 
 POOLS = tuple(wires.PROVIDERS)
 REFRESH = 'refresh: hands.sh --probe claude'
@@ -96,7 +96,7 @@ def fetch(url, token):
     argv = ['curl', '-sS', '--max-time', '20', url, '-H', '@-']
     try:
         done = subprocess.run(argv, input='Authorization: Bearer %s\n' % token,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=without_driver())
     except OSError:
         raise Unknown('no curl on PATH')
     if done.returncode:
@@ -191,7 +191,7 @@ def read_codex():
     try:
         cli = subprocess.Popen(['codex', '--no-daemon', 'app-server'], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               start_new_session=True)
+                               start_new_session=True, env=without_driver())
     except OSError:
         raise Unknown('no codex CLI on PATH')
     deadline = threading.Timer(20, kill_group, (cli.pid,))
@@ -265,15 +265,22 @@ def read_opencode():
 
 def read_agy():
     try:
-        done = subprocess.run(['agy', 'usage', '--json'], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=20)
+        cli = subprocess.Popen(['agy', 'usage', '--json'], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               start_new_session=True, env=without_driver())
     except OSError:
         raise Unknown('cannot run agy on PATH')
-    except subprocess.TimeoutExpired:
-        raise Unknown('agy usage timed out')
-    if done.returncode:
-        raise Unknown('agy usage failed (exit %d)' % done.returncode)
-    groups = parse_reply(done.stdout)['command']['data']['groups']
+    with cli:
+        try:
+            body, stderr = cli.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            kill_group(cli.pid)
+            raise Unknown('agy usage timed out')
+    if cli.returncode:
+        if 'please sign in' in stderr.lower():
+            raise Unknown('sign in with agy login to read usage')
+        raise Unknown('agy usage failed (exit %d)' % cli.returncode)
+    groups = parse_reply(body)['command']['data']['groups']
     found = []
     for group in groups:
         for bucket in group['buckets']:

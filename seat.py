@@ -47,7 +47,12 @@ if not os.path.isabs(STATE_HOME):   # the XDG spec ignores a relative value
 JOBS = os.path.join(STATE_HOME, 'hands')
 # Provider processes must not inherit the parent chat's session or messaging credentials.
 DRIVER_NAMES = ('CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
-                'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'OPENCODE_SESSION_ID')
+                'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'OPENCODE_SESSION_ID',
+                'ANTIGRAVITY_CSRF_TOKEN', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_LS_VERSION',
+                'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_ROOT_CONVERSATION_ID',
+                'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID',
+                'ANTIGRAVITY_SOURCE_METADATA', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_AGENTAPI_EXE',
+                'AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP')
 JOB_ARG = '--hands-job='
 WRAPPER_COMMAND = re.compile(r'(?:^|[ /])seat\.py spawn ')
 
@@ -62,6 +67,11 @@ STOP_RC = 143             # the rc of a CLI a stop ended: 128 + TERM, as a TERM'
 
 # ---------------------------------------------------------------------------------------------
 # The command line
+
+
+def without_driver():
+    """Environment for probes and quota readers, without parent session credentials."""
+    return {k: v for k, v in os.environ.items() if k not in DRIVER_NAMES}
 
 
 def main(args):

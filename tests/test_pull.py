@@ -8,6 +8,12 @@ import unittest
 import harness
 
 SB = None
+AGY_DRIVER = dict.fromkeys(('ANTIGRAVITY_CSRF_TOKEN', 'ANTIGRAVITY_LS_ADDRESS',
+                            'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_ROOT_CONVERSATION_ID',
+                            'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID',
+                            'ANTIGRAVITY_SOURCE_METADATA', 'ANTIGRAVITY_LS_VERSION',
+                            'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_AGENTAPI_EXE',
+                            'AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP'), 'test-parent')
 
 
 def setUpModule():
@@ -34,9 +40,10 @@ class PullOnly(unittest.TestCase):
 
     def test_all_drivers_collect_new_and_resumed_turns_on_demand(self):
         hosts = {'claude': self.driver_env(), 'codex': {'CODEX_THREAD_ID': 'test-codex'},
-                 'opencode': {'OPENCODE_SESSION_ID': 'test-opencode'}}
+                 'opencode': {'OPENCODE_SESSION_ID': 'test-opencode'}, 'agy': AGY_DRIVER}
         for host, env in hosts.items():
             with self.subTest(host=host):
+                env = dict(AGY_DRIVER, **env)
                 job, run = SB.start('pull-' + host, harness.SPECS[host], '--effort', 'low', **env)
                 self.assertEqual(run.rc, 0, run.err)
                 if host == 'opencode':
@@ -57,6 +64,7 @@ class PullOnly(unittest.TestCase):
                 self.assertEqual(SB.stub_log(job).events('push'), [])
                 for launch in SB.stub_log(job).seats():
                     self.assertFalse(harness.DRIVER_NAMES.intersection(launch.env))
+                    self.assertFalse(AGY_DRIVER.keys() & set(launch.env))
                 self.assertEqual(self.socket.connections, [])
 
     def test_old_driver_and_pending_mail_stay_silent_on_ps_wait_and_resume(self):
@@ -144,11 +152,13 @@ class PullOnly(unittest.TestCase):
     def test_no_probe_cli_sees_the_driver(self):
         log = SB.path('probe-env.stub.jsonl')
         SB.hands('--probe', 'all', STUB_LOG=log,
-                 **self.driver_env(CODEX_THREAD_ID='test-th', OPENCODE_SESSION_ID='test-ses'))
+                 **self.driver_env(CODEX_THREAD_ID='test-th', OPENCODE_SESSION_ID='test-ses',
+                                   **AGY_DRIVER))
         launches = harness.StubLog(log).seats()
         self.assertEqual(sorted(launch.cli for launch in launches), sorted(harness.SPECS))
         for launch in launches:
             self.assertFalse(harness.DRIVER_NAMES & set(launch.env))
+            self.assertFalse(AGY_DRIVER.keys() & set(launch.env))
         self.assertEqual(harness.StubLog(log).events('push'), [])
 
 

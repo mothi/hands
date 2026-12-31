@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 import harness
+import quota
 
 QUOTA = os.path.join(harness.ROOT, 'quota.py')
 FX = harness.FIXTURES
@@ -129,6 +130,25 @@ class Quota(unittest.TestCase):
         reading = self.pools('agy')['agy']
         self.assertEqual(self.windows(reading), [('gemini-weekly', 25)])
         self.assertEqual(reading['windows'][0]['resets_at'], '2030-01-01T00:00:00Z')
+
+    def test_agy_usage_hides_driver_credentials(self):
+        reading = self.pools('agy', ANTIGRAVITY_CSRF_TOKEN='dummy')['agy']
+        self.assertEqual(reading['status'], 'ok')
+
+    def test_agy_usage_explains_missing_login(self):
+        reading = self.pools('agy', QUOTA_STUB_AGY='auth')['agy']
+        self.assertEqual(reading['status'], 'unknown')
+        self.assertIn('agy login', reading['why'])
+
+    def test_agy_usage_timeout_kills_its_own_group(self):
+        with mock.patch.object(subprocess, 'Popen') as launch, mock.patch.object(quota, 'kill_group') as kill:
+            cli = launch.return_value
+            cli.__enter__.return_value = cli
+            cli.communicate.side_effect = subprocess.TimeoutExpired('agy', 20)
+            with self.assertRaisesRegex(quota.Unknown, 'timed out'):
+                quota.read_agy()
+            self.assertTrue(launch.call_args[1].get('start_new_session'))
+            kill.assert_called_once_with(cli.pid)
 
     def test_claude_reads_the_last_event_of_its_stream(self):
         claude = self.pools('claude')['claude']
