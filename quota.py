@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """quota -- how much of each provider's quota is used, and when it resets.
 
-    hands.sh quota [--json] [claude|codex|opencode ...]
+    hands.sh quota [--json] [claude|codex|opencode|agy ...]
 
-One line per provider (all three by default), or one JSON document with --json. It only reads:
+One line per provider (all by default), or one JSON document with --json. It only reads:
 it never spends quota, never starts a seat, and always exits 0. A provider it cannot read is
 shown as unknown, with the reason.
 
@@ -12,6 +12,7 @@ Where each reading comes from:
             credential, no endpoint. The line says how old the reading is; hands.sh --probe
             claude takes a fresh one.
   codex     the codex CLI's own app-server, asked account/rateLimits/read. No credential.
+  agy       agy usage --json (Antigravity model groups)
   opencode  opencode.ai/zen/go/v1/usage (the Go plan), with the key from opencode's auth.json
 
 The opencode endpoint is undocumented and may change. Its token goes to curl on
@@ -262,7 +263,28 @@ def read_opencode():
     return {'windows': [w for w in found if w]}
 
 
+def read_agy():
+    try:
+        done = subprocess.run(['agy', 'usage', '--json'], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=20)
+    except OSError:
+        raise Unknown('cannot run agy on PATH')
+    except subprocess.TimeoutExpired:
+        raise Unknown('agy usage timed out')
+    if done.returncode:
+        raise Unknown('agy usage failed (exit %d)' % done.returncode)
+    groups = parse_reply(done.stdout)['command']['data']['groups']
+    found = []
+    for group in groups:
+        for bucket in group['buckets']:
+            remaining = bucket.get('remaining_fraction')
+            if type(remaining) in (int, float) and 0 <= remaining <= 1:
+                found.append(window(bucket['id'], 1 - remaining, bucket.get('reset_time'), True))
+    return {'windows': found}
+
+
 READERS = {
+    'agy': read_agy,
     'claude': read_claude,
     'codex': read_codex,
     'opencode': read_opencode,

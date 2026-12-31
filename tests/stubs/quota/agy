@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$*" = 'usage --json' ] && [ -d "$HOME" ] || exit 1
+echo '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.75,"reset_time":"2030-01-01T00:00:00Z"}]}]}}}'

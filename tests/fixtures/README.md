@@ -50,3 +50,11 @@ Codex identity fields in these fixtures are synthetic.
 | `quota-claude-429.json` | Approximation of an Anthropic error envelope, served by the OpenCode stub for the shared response parser. |
 | `quota-opencode-happy.json` | OpenCode Go usage format with distinct synthetic values for rolling, weekly and monthly windows. |
 | `quota-opencode-404.html` | the page OpenCode's site serves for a missing endpoint |
+
+- `agy-read.jsonl` and `agy-multi.jsonl` were recorded with Antigravity CLI 1.6.7
+  using `gemini-helium-low` and stream-json input and output. The first turn read
+  a scratch text file. The second recording resumed that conversation and answered
+  two queued messages. The conversation ID and workspace path are placeholders and
+  the tool list is shortened.
+- `agy-write.jsonl` uses the same CLI, model, stream formats and sanitization.
+  A live Hands seat wrote a scratch file and answered a queued question about its name.

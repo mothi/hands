@@ -3,7 +3,7 @@
 
 seat.py enters through launch(). Beside it, PROVIDERS maps each provider to its command,
 client and busy-seat delivery mode. Shared transport and turn handling precede the Claude,
-Codex and OpenCode sections. Each section contains its launch setup, client and event handling.
+Antigravity, Codex and OpenCode sections. Each section contains its launch setup, client and event handling.
 
 Python 3 standard library only.
 """
@@ -122,11 +122,11 @@ USAGE_FIELDS = (
     ('in', 'input_tokens', 'inputTokens'),
     ('out', 'output_tokens', 'outputTokens'),
     ('cache_read', 'cache_read_input_tokens', 'cached_input_tokens', 'cachedReadTokens',
-     'cachedInputTokens'),
+     'cachedInputTokens', 'cache_read_tokens'),
     ('cache_write', 'cache_creation_input_tokens', 'cache_write_input_tokens',
      'cachedWriteTokens', 'cacheWriteInputTokens'),
     ('reasoning', 'reasoning_output_tokens', 'thoughtTokens',
-     'reasoningOutputTokens', 'output_tokens_details.thinking_tokens'),
+     'thinking_tokens', 'reasoningOutputTokens', 'output_tokens_details.thinking_tokens'),
 )
 CACHE_INSIDE_INPUT = ('codex',)             # its input count includes the cached tokens
 REASONING_OUTSIDE_OUTPUT = ('opencode',)    # its output count leaves out the reasoning tokens
@@ -473,8 +473,10 @@ class Rpc(Cli):
 def input_record(provider, text):
     """A message as the line the wrapper reads from in.fifo.
 
-    For claude that is claude's own stdin line, which the wrapper passes straight through."""
-    if PROVIDERS[provider].client is ClaudeSeat:
+    For claude and agy that is the CLI's own stdin line, which the wrapper passes straight through."""
+    if provider == 'agy':
+        return {'event': 'user', 'message': {'content': text}}
+    if provider == 'claude':
         content = [{'type': 'text', 'text': text}]
         return {'type': 'user', 'message': {'role': 'user', 'content': content}}
     return {'message': {'content': text}}
@@ -513,16 +515,20 @@ CODEX_TOOL_ITEMS = {   # codex item type -> (tool name, the item field that hold
     'webSearch': ('web_search', 'query'),
     'mcpToolCall': (None, 'arguments'),   # named server/tool
 }
-CLAUDE_FILE_TOOLS = {   # claude tool -> the input field that names the file it writes
+FILE_TOOLS = {   # tool -> the input field that names the file it writes
     'Edit': 'file_path',
     'Write': 'file_path',
     'MultiEdit': 'file_path',
     'NotebookEdit': 'notebook_path',
+    'write_file': 'Path',
+    'edit_file': 'Path',
+    'multi_replace_file_content': 'Path',
+    'notebook_edit': 'Path',
 }
 
 
 class StreamTranslator:
-    """Turns what a claude or codex CLI says into events.
+    """Turns provider stream records into events.
 
     The provider-specific feed() records events and returns completed turns to take(),
     which hands them to the wrapper."""
@@ -577,7 +583,7 @@ class StreamTranslator:
 
     def tool_call(self, name, call, tool_input):
         self.emit('tool_call', tool=name, call=call, input=small(tool_input))
-        field = CLAUDE_FILE_TOOLS.get(name)
+        field = FILE_TOOLS.get(name)
         if field and isinstance(tool_input, dict) and tool_input.get(field):
             self.emit('file', path=tool_input[field], tool=name, call=call)
         self.current.add_tool()
@@ -687,27 +693,26 @@ class ClaudeTranslator(StreamTranslator):
         return self.close(status, text, usage, 'field', error_text, extra=extra)
 
 
-class ClaudeSeat(Cli):
-    """claude running a seat's turns: every message goes to its stdin as it is, claude queues or
-    steers each one itself, and its StreamTranslator turns what it prints into events."""
+class StreamSeat(Cli):
+    """A stream-json CLI that accepts one input record per line."""
 
     def __init__(self, argv, cwd, env, stderr_path, stream_path, handle, last_turn, owner):
         # Before the process starts: everything it prints is translated.
-        self.translator = ClaudeTranslator(last_turn, handle.get('session'), owner)
+        self.translator = self.translator_class(last_turn, handle.get('session'), owner)
         self.handed = 0   # the messages handed to it this launch
         self.stream_path = stream_path
         Cli.__init__(self, argv, cwd, env, self.log_stream, stderr_path, self.translator.take)
 
     def log_stream(self, line, direction):
-        """stream.jsonl: claude's stdout as it is (a Cli logs only the lines it reads)."""
+        """stream.jsonl: the CLI's stdout as it is (a Cli logs only the lines it reads)."""
         with open(self.stream_path, 'ab') as f:
             f.write(line.encode() + b'\n')
 
     def handshake(self, handle):
-        return None   # claude needs none: it reads its first message from stdin as it starts
+        return None   # the CLI reads its first message from stdin as it starts
 
     def interrupt(self):
-        """Nothing to do: the wrapper's close ends claude's turn."""
+        """Nothing to do: the wrapper's close ends the turn."""
 
     @property
     def session(self):
@@ -725,10 +730,17 @@ class ClaudeSeat(Cli):
         return self.translator.cut() if self.translator.current else None
 
     def hand_over(self, records):
-        """Write all of the wrapper's waiting records to claude's stdin, in one write."""
+        """Write all of the wrapper's waiting records to the CLI's stdin, in one write."""
         self.handed += len(records)
         self.write(b''.join(record + b'\n' for record in records))
         records.clear()
+
+    def linger(self):
+        return 0
+
+
+class ClaudeSeat(StreamSeat):
+    translator_class = ClaudeTranslator
 
     def linger(self):
         """Seconds the wrapper stays after the last turn. Each message claude queued starts a
@@ -736,6 +748,75 @@ class ClaudeSeat(Cli):
         started turns this launch, one may still be queued."""
         started = self.translator.turn - self.translator.before_first
         return STEER_GRACE if self.handed > started else 0
+
+
+# Google Antigravity emits one init per process and one result per input line.
+def agy_command(handle):
+    argv = [handle.get('cli') or 'agy', '--input-format', 'stream-json',
+            '--output-format', 'stream-json', '--dangerously-skip-permissions',
+            '--disable-slash-commands']
+    for key, flag in [('model', '--model'), ('effort', '--effort'), ('session', '--conversation')]:
+        if handle.get(key):
+            argv += [flag, handle[key]]
+    return argv, {}
+
+
+class AgyTranslator(StreamTranslator):
+    provider = 'agy'
+
+    def feed(self, line):
+        kind = line.get('event')
+        if kind == 'init':
+            self.session = line.get('conversation_id') or self.session
+            return self.open_turn()
+        if kind not in ('step_update', 'result'):
+            self.emit('progress', text=str(kind))
+            return []
+        data = line.get(kind) or {}
+        self.session = data.get('conversation_id') or self.session
+        closed = self.turn_for_line()
+        if closed is None:
+            return self.stray(kind)
+        if kind == 'result':
+            status = 'ok' if data.get('status') == 'SUCCESS' else 'error'
+            answer = data.get('response')
+            if not isinstance(answer, str):
+                answer = ''
+            error = ''
+            if status == 'error':
+                error = str(data.get('error') or answer or data.get('status'))
+                self.emit('error', text=clip(error))
+                answer = ''
+            # Result usage includes all previous turns, even after a relaunch.
+            raw = self.current.usage
+            if not raw and data.get('num_turns') == 1:
+                raw = data.get('usage')
+            usage = normalize_usage(raw, self.provider)
+            return closed + [self.close(status, answer, usage, 'field', error)]
+
+        state = data.get('state')
+        if state == 'DONE' and data.get('usage'):
+            self.current.usage = add_usage(self.current.usage, data['usage'])
+        if data.get('text_delta'):
+            self.emit('text', text=data['text_delta'])
+        if data.get('step_type') == 'tool':
+            info = data.get('tool_info') or {}
+            name = data.get('tool_name') or info.get('name')
+            call = str(data.get('step_index'))
+            calls = self.current.open_calls
+            if call not in calls:
+                self.tool_call(name, call, info.get('parameters'))
+                calls[call] = name
+            if state in ('DONE', 'ERROR', 'FAILED', 'CANCELLED'):
+                calls.pop(call)
+                output = info.get('error') or info.get('output')
+                self.emit('tool_result', call=call, output=clip(output),
+                          status='ok' if state == 'DONE' and not info.get('error') else 'error')
+        return closed
+
+
+class AgySeat(StreamSeat):
+    translator_class = AgyTranslator
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1394,14 +1475,9 @@ class AcpSeat(AcpAgent):
 # ---------------------------------------------------------------------------------------------
 # Provider registration and launch
 #
-# No seat runs the user's hooks: hooks are the user's own code, written for their own sessions.
-# Each command turns them off with its CLI's own switch: claude disableAllHooks, codex
-# --disable hooks. opencode runs no claude hooks, and its plugins have no switch short of
-# replacing its whole config dir.
+# Claude and Codex disable hooks. OpenCode and Antigravity use their normal plugin settings.
 #
-# client:   the class that runs the seat's CLI and talks to it: ClaudeSeat (claude's stream-json
-#           on its stdin and stdout), CodexSeat (codex's app-server) or AcpSeat (Agent Client
-#           Protocol)
+# client:   StreamSeat (Claude and Antigravity), CodexSeat (app-server) or AcpSeat (ACP)
 # delivery: what a message sent to a busy seat does: 'steer' joins the running turn, 'queue'
 #           waits for it to end (ACP v1 takes no input during a turn)
 # command:  handle -> (argv, environment overrides)
@@ -1410,6 +1486,7 @@ PROVIDERS = {
     'claude': Provider(ClaudeSeat, 'steer', claude_command),
     'codex': Provider(CodexSeat, 'steer', codex_command),
     'opencode': Provider(AcpSeat, 'queue', opencode_command),
+    'agy': Provider(AgySeat, 'queue', agy_command),
 }
 
 

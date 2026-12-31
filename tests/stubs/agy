@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Replay one Antigravity result per input line."""
+import json
+import os
+import sys
+
+import stub
+
+stub.log_launch()
+name = 'multi' if '--conversation' in sys.argv else 'read'
+if stub.setting('MODE') == 'write':
+    name = 'write'
+path = os.path.join(stub.FIXTURES, 'agy-' + name + '.jsonl')
+with open(path) as stream:
+    stub.write_line(json.loads(next(stream)))
+    for line in sys.stdin:
+        stub.log('in', line=line.strip())
+        message = json.loads(line)
+        assert message['event'] == 'user' and message['message']['content']
+        if stub.setting('MODE') == 'quota':
+            stub.write_line({'event': 'result', 'result': {'status': 'ERROR',
+                             'error': 'Quota exceeded, resets at 4pm', 'response': 'partial'}})
+            break
+        for record in stream:
+            data = json.loads(record)
+            stub.write_line(data)
+            if data['event'] == 'result':
+                break

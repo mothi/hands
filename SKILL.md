@@ -1,6 +1,6 @@
 ---
 name: hands
-description: Run Claude, Codex or OpenCode as a coding subagent with its own job dir and typed turn results. Use when the user asks for hands, another provider's coding agent, or a second opinion from another model. A bare "hands" starts guided setup.
+description: Run Claude, Codex, OpenCode or Google Antigravity as a coding subagent with its own job dir and typed turn results. Use when the user asks for hands, another provider's coding agent, or a second opinion from another model. A bare "hands" starts guided setup.
 ---
 
 # hands
@@ -42,8 +42,8 @@ Claude Code, Codex, OpenCode, shell and CI drivers pull results from the seat's 
 
 ## Continue or stop a seat
 
-- `send` steers a live Claude or Codex seat and queues behind an OpenCode turn. After the last
-  turn the wrapper closes its CLI. A later `send` resumes the recorded provider session.
+- `send` steers a live Claude or Codex seat and queues behind an OpenCode or Antigravity turn. After
+  the last turn the wrapper closes its CLI. A later `send` resumes the recorded provider session.
 - `mail` appends a note delivered as `MAIL from driver`. With a handle but no wrapper, it exits
   1 and leaves the note in the inbox for the next launch. Use `send` to start a turn.
 - Use `stop` to end work in flight and let the wrapper record its result. A launch has no
@@ -73,7 +73,8 @@ the answer on success followed by the envelope. Check `status` before using the 
 1. Run `hands.sh quota` and show the board. The gauge is a read-only quota check. `--probe`
    runs a billable test turn.
 2. Ask for the task and seat in one compact message or through the host's question UI. Offer
-   an available provider and model. Resolve `--cwd` if the task's working directory is
+   an available provider and model. For Gemini, use `agy models` and a spec such as
+   `agy:gemini-helium-low`. Resolve `--cwd` if the task's working directory is
    unclear. For Codex, ask about effort if relevant. For OpenCode, ask for `provider/model`
    and one of the model's advertised effort choices. Omit `--effort` if it offers none.
 3. Show the exact command before running it, and mention the default unlimited timeout and

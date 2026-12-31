@@ -1,8 +1,8 @@
 # hands
 
-hands runs Claude Code, Codex or OpenCode as a background coding agent you can call from your
-terminal or agent session. Start a task, send follow-ups, exchange mail and watch the work as it
-happens. Every completed turn produces a typed JSON result called an envelope.
+hands runs Claude Code, Codex, OpenCode or Google Antigravity as a background coding agent
+you can call from your terminal or agent session. Start a task, send follow-ups, exchange mail and
+watch the work as it happens. Every completed turn produces a typed JSON result called an envelope.
 
 After [installing](#install), try two turns in a scratch directory with a logged-in Codex CLI. Read
 the [security model](#security-model) before running a seat.
@@ -30,7 +30,8 @@ and writes the answer and envelope when the turn ends. The driver pulls mail and
 Use macOS or Linux with Python 3.7+ (standard library only), `ps`, and `curl` if you use the
 OpenCode quota gauge. Install and sign in to at least one CLI:
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code),
-[Codex](https://github.com/openai/codex) or [OpenCode](https://opencode.ai).
+[Codex](https://github.com/openai/codex), [OpenCode](https://opencode.ai) or
+[Google Antigravity CLI](https://antigravity.google/docs/cli/headless/).
 
 ```bash
 git clone https://github.com/mothi/hands ~/src/hands
@@ -93,7 +94,7 @@ A Codex send can predict turn 1 while it is finishing and receive its answer in 
 | `--out DIR` | New or empty job dir, mode 0700. The default is a fresh dir in the jobs root. |
 | `--timeout SECS` | A wall-clock limit per wrapper launch, shared by its turns. The default and `0` are unlimited. `wait --timeout` limits the caller's wait. Both accept fractional seconds. |
 | `--effort TIER` | Provider-specific reasoning effort. See [Providers](#providers). |
-| `--probe [claude\|codex\|opencode\|all]` | Runs a small billable test prompt from the system temp dir. Defaults to all providers. Prints one JSON line per provider and exits 1 if an attempted probe fails. Missing CLIs are reported as `not-installed`. |
+| `--probe [claude\|codex\|opencode\|agy\|all]` | Runs a small billable test prompt from the system temp dir. Defaults to all providers. Prints one JSON line per provider and exits 1 if an attempted probe fails. Missing CLIs are reported as `not-installed`. |
 | `-h`, `--help` | Prints the command-line usage. |
 
 The jobs root is `$XDG_STATE_HOME/hands` when `XDG_STATE_HOME` is absolute, otherwise
@@ -172,6 +173,12 @@ the next turn, including when the previous wrapper is still running.
 | `claude` | Defaults to `sonnet`. Uses `claude -p` with stream JSON, `bypassPermissions`, strict MCP config, and hooks, auto-memory and background tasks disabled. To sign in, run `claude`. | Steers through stdin. Claude may queue a message for another turn. |
 | `codex` | Defaults to the CLI's configured model. Uses a private app-server on stdio with `danger-full-access`, live web search, approvals set to `never`, and hooks and memories disabled. Sign in with `codex login`. | `turn/start` steers a running turn or opens the next. |
 | `opencode` | Requires `provider/model`, for example `--effort low opencode:opencode-go/deepseek-v4.1-flash`. Uses `opencode acp` with your normal login, store and plugins. Sign in with `opencode auth login`. | Queues while a turn runs. For tool permissions, hands prefers allow-once and otherwise uses the first allow option, if offered. |
+| `agy` | Uses Google Antigravity CLI with your login and configured model. Sign in with `agy login` and list model IDs with `agy models`. Hands enables `--dangerously-skip-permissions` and disables slash commands. | Queues one turn per message. A later `send` resumes the saved conversation ID. |
+
+For Gemini Helium, choose the variant from `agy models`, for example
+`./hands.sh start --cwd /path/to/worktree agy:gemini-helium-low task.md`.
+Hands passes an optional `--effort` through to `agy`. Antigravity can load your configured
+hooks and plugins. Use a trusted workspace.
 
 Claude and Codex use their defaults when `--effort` is absent. Typical values are `low`, `medium`,
 `high`, `xhigh` and `max`, with `ultra` available for some Codex models. These values pass through
@@ -193,6 +200,8 @@ readings in one document. The board reads usage without running a model turn.
 - **Claude** reads the newest usable rate-limit report in jobs-root seat logs, drops reset windows
   and shows the reading's age. `hands.sh --probe claude` spends quota to refresh it.
 - **Codex** asks its own app-server for `account/rateLimits/read`.
+- **Antigravity** reads `agy usage --json` and converts remaining quota to percent used.
+  `hands.sh --probe agy` runs a billable ping on `gemini-helium-low`.
 - **OpenCode** uses the Go key from `opencode/auth.json` in its data directory and calls the
   undocumented `opencode.ai/zen/go/v1/usage` endpoint. The key goes to `curl` on stdin. The gauge
   prints parsed usage or `unknown`, and an OpenCode probe uses a Go model.
@@ -228,7 +237,7 @@ disk with no seat running. Mail never starts a seat.
 | `inbox.jsonl` | `mail` appends `t`, `from` and `text`. The wrapper reads complete lines and logs their delivery. |
 | `outbox.jsonl` | The seat appends `text` records. The driver can read the file or use `wait --for mail` for new lines. |
 | `events.jsonl` | The wrapper and sender append events. Deliveries, `wait`, `events` and `ps` read them. The file lock orders deliveries. |
-| `stream.jsonl` | The CLI client logs Claude stdout or both directions of JSON-RPC as `t`, `dir` (`in` or `out`) and `msg`. Repeated Codex diffs and deltas are omitted. Used for diagnosis and Claude quota. |
+| `stream.jsonl` | Claude and Antigravity log raw stdout. JSON-RPC clients log both directions as `t`, `dir` (`in` or `out`) and `msg`. Repeated Codex diffs and deltas are omitted. Used for diagnosis and Claude quota. |
 | `stderr.log` | The wrapper captures CLI stderr and OpenCode cleanup output. It uses CLI stderr to classify failures. |
 | `job.log` | The wrapper's own output. Its lock protects against another launch and the sweep. |
 | `turn-N/result.txt`, `turn-N/envelope.json` | The wrapper writes the turn's answer (empty on failure) and envelope. `wait` reads the answer named by the latest envelope. |
@@ -263,7 +272,7 @@ Other fields are omitted when null.
 - `after-last-tool` means OpenCode supplied no such message ids. For both `boundary` and
   `after-last-tool`, the answer is the last text message if it contains an answer and its last chunk
   follows all tool events.
-- `field` means Claude supplied a result record. Its `result` field holds the answer on success.
+- `field` means the answer came from Claude’s `result` or Antigravity’s `result.response`.
 
 ## Design
 

@@ -17,7 +17,7 @@ import harness
 QUOTA = os.path.join(harness.ROOT, 'quota.py')
 FX = harness.FIXTURES
 QUOTA_STUBS = os.path.join(harness.STUBS, 'quota')
-POOLS = ('claude', 'codex', 'opencode')
+POOLS = ('claude', 'codex', 'opencode', 'agy')
 
 
 def read(path):
@@ -76,7 +76,7 @@ class Quota(unittest.TestCase):
         sb = cls.sb = cls.tmp.name
         bin_dir = os.path.join(sb, 'bin')
         os.makedirs(bin_dir)
-        for name in ('curl', 'codex'):
+        for name in ('curl', 'codex', 'agy'):
             shutil.copy(os.path.join(QUOTA_STUBS, name), bin_dir)
         for name in ('security', 'claude'):
             shutil.copy(os.path.join(QUOTA_STUBS, 'tripwire'), os.path.join(bin_dir, name))
@@ -120,10 +120,15 @@ class Quota(unittest.TestCase):
     def windows(self, reading):
         return [(w['name'], w['used_pct']) for w in reading['windows']]
 
-    def test_all_three_pools_read(self):
+    def test_all_pools_read(self):
         pools = self.pools()
         self.assertEqual(list(pools), list(POOLS))
         self.assertTrue(all(p['status'] == 'ok' for p in pools.values()), pools)
+
+    def test_agy_converts_remaining_quota_to_used(self):
+        reading = self.pools('agy')['agy']
+        self.assertEqual(self.windows(reading), [('gemini-weekly', 25)])
+        self.assertEqual(reading['windows'][0]['resets_at'], '2030-01-01T00:00:00Z')
 
     def test_claude_reads_the_last_event_of_its_stream(self):
         claude = self.pools('claude')['claude']
@@ -197,7 +202,7 @@ class Quota(unittest.TestCase):
         self.assertEqual(list(self.pools('codex', 'opencode')), ['codex', 'opencode'])
 
     def test_an_unknown_argument_is_ignored(self):
-        self.assertEqual(len(self.run_quota('--bogus-flag').splitlines()), 3)   # and exit 0
+        self.assertEqual(len(self.run_quota('--bogus-flag').splitlines()), len(POOLS))   # and exit 0
 
     def test_an_odd_reply_makes_only_its_own_pool_unknown(self):
         write(self.path('opencode-usage-list.json'), '{"usage":["x"]}')

@@ -107,7 +107,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual({k: envelope(job)[k] for k in ('status', 'provider', 'model', 'rc')},
                          {'status': 'error', 'provider': 'gemini',
                           'model': 'gemini-3.8-flash-high', 'rc': 2})
-        self.assertIn("unknown provider 'gemini' (claude|codex|opencode)", run.err)
+        self.assertIn("unknown provider 'gemini' (agy|claude|codex|opencode)", run.err)
 
     def test_a_missing_task_file_is_refused_with_a_full_envelope(self):
         job, run = SB.one_shot('missing-task', 'claude:sonnet', task=SB.path('nope.md'))
@@ -241,7 +241,7 @@ class CommandLine(unittest.TestCase):
         run = SB.send(job)
         self.assertEqual((run.rc, run.out), (2, ''))
         self.assertEqual(run.err, "hands: %s names provider 'gone', which hands does not run "
-                                  "(claude|codex|opencode)\n" % job)
+                                  "(agy|claude|codex|opencode)\n" % job)
         self.assertEqual(len(SB.stub_log(job).launches()), launched)
 
 
@@ -312,7 +312,7 @@ class Probe(unittest.TestCase):
             self.skipTest('a provider CLI is on the system path')
         run = SB.hands('--probe', 'all', PATH=SYSTEM_PATH, HOME=SB.root)
         lines = [json.loads(line) for line in run.out.split('\n') if line.strip()]
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), len(harness.SPECS))
         for line in lines:
             self.assertEqual((line['status'], line['dir']), ('not-installed', None))
             self.assertIn('usage', line)

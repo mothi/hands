@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hands: run a task on another provider's coding-agent CLI (claude, codex, opencode) as a
+"""hands: run a task on another provider's coding-agent CLI (claude, codex, opencode, agy) as a
 subagent seat. Each CLI keeps its own login. The driver collects results from the job directory.
 
   hands.sh start [opts] provider[:model] prompt-file
@@ -15,7 +15,7 @@ subagent seat. Each CLI keeps its own login. The driver collects results from th
   hands.sh stop DIR               end a turn in flight: the seat closes as at its deadline, and
         its envelope still lands (a seat whose turns have all ended is gone already)
   hands.sh ps                     every live seat: what it is doing, its last event, its dir
-  hands.sh --probe [claude|codex|opencode|all]
+  hands.sh --probe [claude|codex|opencode|agy|all]
         a one-token ping per provider (it spends a little quota)
   hands.sh quota [--json] [provider ...]
         the quota board: read-only, it never spends
@@ -28,7 +28,8 @@ opts (all before the provider spec; the prompt is always a file):
                    dirs idle for 30 days)
   --timeout SECS   a wall clock per launch (default: none)
   --effort <tier>  claude, codex: low|medium|high|xhigh|max, passed through (codex adds ultra
-                   where it lists it); opencode: choose one of the selected model's listed
+                   where it lists it); agy: passed through to the CLI
+                   opencode: choose one of the selected model's listed
                    values, including default if listed. Omit it when the model lists no choices
 
 envelope: {"status":"ok|error|incomplete|cancelled|truncated|timeout|auth-expired|
@@ -81,6 +82,7 @@ message that starts "MAIL from driver".
 PROVIDER_NAMES = '|'.join(sorted(wires.PROVIDERS))   # the providers, as messages name them
 
 PROBE_SPECS = {   # each provider's smallest model; an ACP seat names an effort its model lists
+    'agy': ('agy:gemini-helium-low', ''),
     'claude': ('claude:haiku', ''),
     'opencode': ('opencode:opencode-go/deepseek-v4.1-flash', 'low'),   # its cheapest that works
 }

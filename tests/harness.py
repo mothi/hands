@@ -36,6 +36,7 @@ for _name in list(os.environ):
         del os.environ[_name]
 
 SPECS = {
+    'agy': 'agy:gemini-helium-low',
     'claude': 'claude:sonnet',
     'codex': 'codex:gpt-5.6-terra',
     'opencode': 'opencode:opencode-go/deepseek-v4.1-flash',
